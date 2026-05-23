@@ -1,0 +1,6 @@
+{
+  "name": "NegadeHub",
+  "description": "A B2B e-commerce platform connecting wholesalers and retail shops in Addis Ababa, Ethiopia.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": []
+}

@@ -1,0 +1,94 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "System user with role-based attributes",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "phoneNumber": { "type": "string" },
+        "role": { "type": "string", "enum": ["RETAILER", "SUPPLIER", "DELIVERY_AGENT", "ADMIN"] },
+        "displayName": { "type": "string" },
+        "shopName": { "type": "string" },
+        "address": { "type": "string" },
+        "businessLicenseUrl": { "type": "string" },
+        "isVerified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "phoneNumber", "role"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Wholesale product listing",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string" },
+        "supplierId": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "category": { "type": "string" },
+        "price": { "type": "number" },
+        "unit": { "type": "string" },
+        "stock": { "type": "integer" },
+        "moq": { "type": "integer" },
+        "images": { "type": "array", "items": { "type": "string" } },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "supplierId", "name", "price", "category"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "B2B Bulk Order",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string" },
+        "retailerId": { "type": "string" },
+        "supplierId": { "type": "string" },
+        "items": { "type": "array" },
+        "totalAmount": { "type": "number" },
+        "commission": { "type": "number" },
+        "status": { "type": "string", "enum": ["PLACED", "CONFIRMED", "PACKED", "DISPATCHED", "DELIVERED", "CANCELLED"] },
+        "paymentMethod": { "type": "string", "enum": ["COD", "TELEBIRR", "CBEBIRR"] },
+        "deliveryAddress": { "type": "string" },
+        "deliveryTime": { "type": "string" },
+        "deliveryAgentId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "retailerId", "supplierId", "items", "totalAmount", "status"]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Supplier evaluation by retailer",
+      "type": "object",
+      "properties": {
+        "reviewId": { "type": "string" },
+        "orderId": { "type": "string" },
+        "retailerId": { "type": "string" },
+        "supplierId": { "type": "string" },
+        "rating": { "type": "integer" },
+        "comment": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reviewId", "orderId", "retailerId", "supplierId", "rating"]
+    }
+  },
+  "firestore": {
+    "users/{userId}": {
+      "schema": "User",
+      "description": "Member profile information"
+    },
+    "products/{productId}": {
+      "schema": "Product",
+      "description": "Global product catalog items"
+    },
+    "orders/{orderId}": {
+      "schema": "Order",
+      "description": "Order transactions"
+    },
+    "reviews/{reviewId}": {
+      "schema": "Review",
+      "description": "Public supplier reviews"
+    }
+  }
+}

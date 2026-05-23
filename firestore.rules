@@ -1,0 +1,168 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helpers ---
+    function isSignedIn() { return request.auth != null; }
+    function isOwner(userId) { return isSignedIn() && request.auth.uid == userId; }
+    function isAdmin() { 
+      return isSignedIn() && 
+      get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'ADMIN'; 
+    }
+    function isVerifiedSupplier() {
+      let supplier = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return isSignedIn() && 
+      supplier.role == 'SUPPLIER' &&
+      supplier.isVerified == true &&
+      (
+        !supplier.keys().hasAny(['verificationStatus']) ||
+        supplier.verificationStatus == 'APPROVED'
+      );
+    }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isValidId(id) { return id is string && id.size() <= 128; }
+    function isSupplierPending(data) {
+      return data.role == 'SUPPLIER' &&
+             data.isVerified == false &&
+             data.verificationStatus == 'PENDING';
+    }
+    function isTrustedRole(data) {
+      return data.role in ['RETAILER', 'DELIVERY_AGENT'] &&
+             data.isVerified == true &&
+             (!data.keys().hasAny(['verificationStatus']) || data.verificationStatus == null);
+    }
+
+    // --- User Rules ---
+    match /users/{userId} {
+      function isValidUser(data) {
+        return data.keys().hasAll(['uid', 'role', 'phoneNumber', 'isVerified']) &&
+               data.uid == request.auth.uid &&
+               data.role in ['RETAILER', 'SUPPLIER', 'DELIVERY_AGENT'] &&
+               data.phoneNumber is string &&
+               data.isVerified is bool;
+      }
+      function ownerAllowedFields() {
+        return incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'shopName',
+          'address',
+          'businessLicenseUrl',
+          'phoneNumber',
+          'photoURL',
+          'operatingHours',
+          'minOrderValue',
+          'deliveryLeadTime',
+          'isVerified',
+          'updatedAt',
+          'role',
+          'verificationStatus',
+          'verificationNote',
+          'verificationRequestedAt'
+        ]);
+      }
+      function ownerRoleTransitionAllowed() {
+        return incoming().role in ['RETAILER', 'SUPPLIER', 'DELIVERY_AGENT'] &&
+               (
+                 // Switch/request to supplier: reset to pending/unverified
+                 (incoming().role == 'SUPPLIER' &&
+                  incoming().verificationStatus == 'PENDING' &&
+                  incoming().isVerified == false) ||
+                 // Existing supplier profile edits: keep verification fields unchanged
+                 (existing().role == 'SUPPLIER' &&
+                  incoming().role == 'SUPPLIER' &&
+                  incoming().verificationStatus == existing().verificationStatus &&
+                  incoming().isVerified == existing().isVerified) ||
+                 // Non-supplier roles cannot self-mark verified supplier statuses
+                 (incoming().role != 'SUPPLIER' &&
+                  incoming().isVerified == existing().isVerified)
+               );
+      }
+      
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if isOwner(userId) &&
+                    isValidUser(incoming()) &&
+                    (isSupplierPending(incoming()) || isTrustedRole(incoming()));
+      allow update: if (isOwner(userId) && ownerAllowedFields() && ownerRoleTransitionAllowed()) || isAdmin();
+    }
+
+    // --- Product Rules ---
+    match /products/{productId} {
+      function isValidProduct(data) {
+        return data.keys().hasAll(['productId', 'supplierId', 'name', 'price', 'category']) &&
+               data.price is number && data.price > 0 &&
+               data.name.size() <= 200 &&
+               data.category.size() <= 64;
+      }
+
+      allow read: if isSignedIn();
+      allow create: if isVerifiedSupplier() && incoming().supplierId == request.auth.uid && isValidProduct(incoming());
+      allow update: if (isVerifiedSupplier() && existing().supplierId == request.auth.uid && isValidProduct(incoming())) || isAdmin();
+      allow delete: if (isVerifiedSupplier() && existing().supplierId == request.auth.uid) || isAdmin();
+    }
+
+    // --- Order Rules ---
+    match /orders/{orderId} {
+      function isValidOrder(data) {
+        return data.keys().hasAll(['orderId', 'retailerId', 'supplierId', 'items', 'totalAmount', 'status']) &&
+               data.totalAmount is number &&
+               data.status in ['PLACED', 'CONFIRMED', 'PACKED', 'DISPATCHED', 'DELIVERED', 'CANCELLED'];
+      }
+
+      allow get: if isSignedIn() && (resource.data.retailerId == request.auth.uid || resource.data.supplierId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.retailerId == request.auth.uid || resource.data.supplierId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && incoming().retailerId == request.auth.uid && isValidOrder(incoming());
+      
+      allow update: if isSignedIn() && (
+        // Supplier actions: Confirm, Pack, Dispatch
+        (resource.data.supplierId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt', 'deliveryAgentId'])) ||
+        // Retailer actions: Cancel (only if PLACED)
+        (resource.data.retailerId == request.auth.uid && existing().status == 'PLACED' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+        isAdmin()
+      );
+    }
+
+    // --- Review Rules ---
+    match /reviews/{reviewId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && incoming().retailerId == request.auth.uid &&
+                    get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.status == 'DELIVERED';
+      allow delete: if isAdmin();
+    }
+
+    // --- Audit Log Rules ---
+    match /audit_logs/{logId} {
+      function isValidAuditLog(data) {
+        return data.keys().hasAll(['action', 'targetCollection', 'targetId', 'actorUid', 'timestamp']) &&
+               data.action is string &&
+               data.targetCollection is string &&
+               data.targetId is string &&
+               data.actorUid is string;
+      }
+      allow create: if isAdmin() && isValidAuditLog(incoming());
+      allow read, list: if isAdmin();
+      allow update, delete: if false;
+    }
+
+    // --- Public Support Requests ---
+    match /support_requests/{requestId} {
+      function isValidSupportRequest(data) {
+        return data.keys().hasAll(['name', 'phone', 'email', 'subject', 'message', 'status', 'createdAt']) &&
+               data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+               data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 40 &&
+               data.email is string && data.email.size() >= 5 && data.email.size() <= 254 &&
+               data.subject is string && data.subject.size() >= 3 && data.subject.size() <= 160 &&
+               data.message is string && data.message.size() >= 10 && data.message.size() <= 3000 &&
+               data.status == 'OPEN' &&
+               data.createdAt is timestamp;
+      }
+      allow create: if isValidSupportRequest(incoming());
+      allow read, list, update, delete: if isAdmin();
+    }
+  }
+}
